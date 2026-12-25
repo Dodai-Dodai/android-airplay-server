@@ -1,0 +1,110 @@
+name: Sync upstream
+
+# Merges jqssun/android-airplay-server into main once a day, but only if it merges
+# cleanly and still builds. Otherwise main is left alone and an issue is opened.
+
+on:
+  schedule:
+    - cron: "17 18 * * *" # 03:17 JST
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: "Build even if upstream has nothing new"
+        type: boolean
+        default: false
+
+concurrency: sync-upstream
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      new: ${{ steps.compare.outputs.new }}
+      sha: ${{ steps.compare.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: compare
+        run: |
+          git fetch -q https://github.com/jqssun/android-airplay-server.git main
+          sha=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$sha" HEAD; then new=false; else new=true; fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "upstream $sha, new=$new" >> "$GITHUB_STEP_SUMMARY"
+
+  # runs upstream code, so it gets no write access
+  build:
+    needs: check
+    if: needs.check.outputs.new == 'true' || inputs.force_build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Merge
+        env:
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          scripts/merge-upstream.sh "$SHA"
+          git submodule update --init --recursive --depth 1
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: "21"
+      - name: Build
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --stacktrace
+
+  publish:
+    needs: [check, build]
+    if: needs.check.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Merge and push
+        env:
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          scripts/merge-upstream.sh "$SHA"
+          git push origin HEAD:main
+
+  report:
+    needs: [check, build, publish]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ needs.check.outputs.sha }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open an issue
+        run: |
+          title="Upstream sync needs attention"
+          body="Could not merge or build upstream ${SHA:-unknown}. main is unchanged. Log: $RUN"
+          open=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          # one open issue at a time, and no daily repeats for the same commit
+          if [ -z "$open" ]; then
+            gh issue create --title "$title" --body "$body"
+          elif ! gh issue view "$open" --json body,comments --jq '.body, .comments[].body' | grep -qF "upstream ${SHA:-unknown}"; then
+            gh issue comment "$open" --body "$body"
+          fi

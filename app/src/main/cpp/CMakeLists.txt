@@ -98,7 +98,6 @@ set(AIRPLAY_SOURCES
     ${UXPLAY_LIB}/compat.c
     ${UXPLAY_LIB}/crypto.c
     ${UXPLAY_LIB}/fairplay_playfair.c
-    ${UXPLAY_LIB}/fairplay_v2.c
     ${UXPLAY_LIB}/http_request.c
     ${UXPLAY_LIB}/http_response.c
     ${UXPLAY_LIB}/httpd.c
@@ -111,9 +110,10 @@ set(AIRPLAY_SOURCES
     ${UXPLAY_LIB}/raop_ntp.c
     ${UXPLAY_LIB}/raop_rtp.c
     ${UXPLAY_LIB}/raop_rtp_mirror.c
-    ${UXPLAY_LIB}/sdp.c
     ${UXPLAY_LIB}/srp.c
     ${UXPLAY_LIB}/utils.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/uxplay_ext/fairplay_v2.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/uxplay_ext/sdp.c
 )
 
 # ---------- Android JNI bridge + dnssd shim ----------
@@ -135,6 +135,7 @@ target_include_directories(airplay_native PRIVATE
     ${UXPLAY_LIB}
     ${UXPLAY_LIB}/llhttp
     ${UXPLAY_LIB}/playfair
+    ${CMAKE_CURRENT_SOURCE_DIR}/uxplay_ext
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 

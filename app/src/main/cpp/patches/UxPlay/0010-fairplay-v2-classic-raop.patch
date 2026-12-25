@@ -1,0 +1,960 @@
+Support FairPlay v2 and classic RAOP (ANNOUNCE/SDP), used by Music on macOS.
+
+Backport of the lib/ changes from omarroth/UxPlay@fairplay-v2 (4a75048, 27f555d, cac44f0)
+onto the pinned UxPlay, keeping its raop_ntp. New files are in ../../uxplay_ext.
+Drop this patch and uxplay_ext once the pinned UxPlay handles ANNOUNCE itself.
+
+diff --git a/lib/fairplay.h b/lib/fairplay.h
+index 2b7c30f..f3d7b6f 100644
+--- a/lib/fairplay.h
++++ b/lib/fairplay.h
+@@ -1,5 +1,6 @@
+ /**
+  *  Copyright (C) 2018  Juho Vähä-Herttua
++ *  Copyright (C) 2026  Omar Roth
+  *
+  *  This library is free software; you can redistribute it and/or
+  *  modify it under the terms of the GNU Lesser General Public
+@@ -23,6 +24,7 @@ fairplay_t *fairplay_init(logger_t *logger);
+ int fairplay_setup(fairplay_t *fp, const unsigned char req[16], unsigned char res[142]);
+ int fairplay_handshake(fairplay_t *fp, const unsigned char req[164], unsigned char res[32]);
+ int fairplay_decrypt(fairplay_t *fp, const unsigned char input[72], unsigned char output[16]);
++unsigned int fairplay_get_version(const fairplay_t *fp);
+ void fairplay_destroy(fairplay_t *fp);
+ 
+ #endif
+diff --git a/lib/fairplay_playfair.c b/lib/fairplay_playfair.c
+index 2a72fdf..5c0d80d 100644
+--- a/lib/fairplay_playfair.c
++++ b/lib/fairplay_playfair.c
+@@ -1,5 +1,6 @@
+ /**
+  *  Copyright (C) 2018  Juho Vähä-Herttua
++ *  Copyright (C) 2026  Omar Roth
+  *
+  *  This library is free software; you can redistribute it and/or
+  *  modify it under the terms of the GNU Lesser General Public
+@@ -15,24 +16,38 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <assert.h>
++#include <openssl/crypto.h>
+ 
+ #include "fairplay.h"
++#include "fairplay_v2.h"
+ #include "playfair/playfair.h"
+ 
+-char reply_message[4][142] = {{0x46,0x50,0x4c,0x59,0x03,0x01,0x02,0x00,0x00,0x00,0x00,0x82,0x02,0x00,0x0f,0x9f,0x3f,0x9e,0x0a,0x25,0x21,0xdb,0xdf,0x31,0x2a,0xb2,0xbf,0xb2,0x9e,0x8d,0x23,0x2b,0x63,0x76,0xa8,0xc8,0x18,0x70,0x1d,0x22,0xae,0x93,0xd8,0x27,0x37,0xfe,0xaf,0x9d,0xb4,0xfd,0xf4,0x1c,0x2d,0xba,0x9d,0x1f,0x49,0xca,0xaa,0xbf,0x65,0x91,0xac,0x1f,0x7b,0xc6,0xf7,0xe0,0x66,0x3d,0x21,0xaf,0xe0,0x15,0x65,0x95,0x3e,0xab,0x81,0xf4,0x18,0xce,0xed,0x09,0x5a,0xdb,0x7c,0x3d,0x0e,0x25,0x49,0x09,0xa7,0x98,0x31,0xd4,0x9c,0x39,0x82,0x97,0x34,0x34,0xfa,0xcb,0x42,0xc6,0x3a,0x1c,0xd9,0x11,0xa6,0xfe,0x94,0x1a,0x8a,0x6d,0x4a,0x74,0x3b,0x46,0xc3,0xa7,0x64,0x9e,0x44,0xc7,0x89,0x55,0xe4,0x9d,0x81,0x55,0x00,0x95,0x49,0xc4,0xe2,0xf7,0xa3,0xf6,0xd5,0xba},
++static const unsigned char reply_message[4][142] = {{0x46,0x50,0x4c,0x59,0x03,0x01,0x02,0x00,0x00,0x00,0x00,0x82,0x02,0x00,0x0f,0x9f,0x3f,0x9e,0x0a,0x25,0x21,0xdb,0xdf,0x31,0x2a,0xb2,0xbf,0xb2,0x9e,0x8d,0x23,0x2b,0x63,0x76,0xa8,0xc8,0x18,0x70,0x1d,0x22,0xae,0x93,0xd8,0x27,0x37,0xfe,0xaf,0x9d,0xb4,0xfd,0xf4,0x1c,0x2d,0xba,0x9d,0x1f,0x49,0xca,0xaa,0xbf,0x65,0x91,0xac,0x1f,0x7b,0xc6,0xf7,0xe0,0x66,0x3d,0x21,0xaf,0xe0,0x15,0x65,0x95,0x3e,0xab,0x81,0xf4,0x18,0xce,0xed,0x09,0x5a,0xdb,0x7c,0x3d,0x0e,0x25,0x49,0x09,0xa7,0x98,0x31,0xd4,0x9c,0x39,0x82,0x97,0x34,0x34,0xfa,0xcb,0x42,0xc6,0x3a,0x1c,0xd9,0x11,0xa6,0xfe,0x94,0x1a,0x8a,0x6d,0x4a,0x74,0x3b,0x46,0xc3,0xa7,0x64,0x9e,0x44,0xc7,0x89,0x55,0xe4,0x9d,0x81,0x55,0x00,0x95,0x49,0xc4,0xe2,0xf7,0xa3,0xf6,0xd5,0xba},
+                               {0x46,0x50,0x4c,0x59,0x03,0x01,0x02,0x00,0x00,0x00,0x00,0x82,0x02,0x01,0xcf,0x32,0xa2,0x57,0x14,0xb2,0x52,0x4f,0x8a,0xa0,0xad,0x7a,0xf1,0x64,0xe3,0x7b,0xcf,0x44,0x24,0xe2,0x00,0x04,0x7e,0xfc,0x0a,0xd6,0x7a,0xfc,0xd9,0x5d,0xed,0x1c,0x27,0x30,0xbb,0x59,0x1b,0x96,0x2e,0xd6,0x3a,0x9c,0x4d,0xed,0x88,0xba,0x8f,0xc7,0x8d,0xe6,0x4d,0x91,0xcc,0xfd,0x5c,0x7b,0x56,0xda,0x88,0xe3,0x1f,0x5c,0xce,0xaf,0xc7,0x43,0x19,0x95,0xa0,0x16,0x65,0xa5,0x4e,0x19,0x39,0xd2,0x5b,0x94,0xdb,0x64,0xb9,0xe4,0x5d,0x8d,0x06,0x3e,0x1e,0x6a,0xf0,0x7e,0x96,0x56,0x16,0x2b,0x0e,0xfa,0x40,0x42,0x75,0xea,0x5a,0x44,0xd9,0x59,0x1c,0x72,0x56,0xb9,0xfb,0xe6,0x51,0x38,0x98,0xb8,0x02,0x27,0x72,0x19,0x88,0x57,0x16,0x50,0x94,0x2a,0xd9,0x46,0x68,0x8a},
+                               {0x46,0x50,0x4c,0x59,0x03,0x01,0x02,0x00,0x00,0x00,0x00,0x82,0x02,0x02,0xc1,0x69,0xa3,0x52,0xee,0xed,0x35,0xb1,0x8c,0xdd,0x9c,0x58,0xd6,0x4f,0x16,0xc1,0x51,0x9a,0x89,0xeb,0x53,0x17,0xbd,0x0d,0x43,0x36,0xcd,0x68,0xf6,0x38,0xff,0x9d,0x01,0x6a,0x5b,0x52,0xb7,0xfa,0x92,0x16,0xb2,0xb6,0x54,0x82,0xc7,0x84,0x44,0x11,0x81,0x21,0xa2,0xc7,0xfe,0xd8,0x3d,0xb7,0x11,0x9e,0x91,0x82,0xaa,0xd7,0xd1,0x8c,0x70,0x63,0xe2,0xa4,0x57,0x55,0x59,0x10,0xaf,0x9e,0x0e,0xfc,0x76,0x34,0x7d,0x16,0x40,0x43,0x80,0x7f,0x58,0x1e,0xe4,0xfb,0xe4,0x2c,0xa9,0xde,0xdc,0x1b,0x5e,0xb2,0xa3,0xaa,0x3d,0x2e,0xcd,0x59,0xe7,0xee,0xe7,0x0b,0x36,0x29,0xf2,0x2a,0xfd,0x16,0x1d,0x87,0x73,0x53,0xdd,0xb9,0x9a,0xdc,0x8e,0x07,0x00,0x6e,0x56,0xf8,0x50,0xce},
+                               {0x46,0x50,0x4c,0x59,0x03,0x01,0x02,0x00,0x00,0x00,0x00,0x82,0x02,0x03,0x90,0x01,0xe1,0x72,0x7e,0x0f,0x57,0xf9,0xf5,0x88,0x0d,0xb1,0x04,0xa6,0x25,0x7a,0x23,0xf5,0xcf,0xff,0x1a,0xbb,0xe1,0xe9,0x30,0x45,0x25,0x1a,0xfb,0x97,0xeb,0x9f,0xc0,0x01,0x1e,0xbe,0x0f,0x3a,0x81,0xdf,0x5b,0x69,0x1d,0x76,0xac,0xb2,0xf7,0xa5,0xc7,0x08,0xe3,0xd3,0x28,0xf5,0x6b,0xb3,0x9d,0xbd,0xe5,0xf2,0x9c,0x8a,0x17,0xf4,0x81,0x48,0x7e,0x3a,0xe8,0x63,0xc6,0x78,0x32,0x54,0x22,0xe6,0xf7,0x8e,0x16,0x6d,0x18,0xaa,0x7f,0xd6,0x36,0x25,0x8b,0xce,0x28,0x72,0x6f,0x66,0x1f,0x73,0x88,0x93,0xce,0x44,0x31,0x1e,0x4b,0xe6,0xc0,0x53,0x51,0x93,0xe5,0xef,0x72,0xe8,0x68,0x62,0x33,0x72,0x9c,0x22,0x7d,0x82,0x0c,0x99,0x94,0x45,0xd8,0x92,0x46,0xc8,0xc3,0x59}};
+ 
+-char fp_header[] = {0x46, 0x50, 0x4c, 0x59, 0x03, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x14};
++static const unsigned char fp_header[] = {0x46, 0x50, 0x4c, 0x59, 0x03, 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x14};
+ 
+ struct fairplay_s {
+     logger_t *logger;
+ 
+     unsigned char keymsg[164];
+     unsigned int keymsglen;
++    unsigned int version;
++    fairplay_v2_t *v2;
+ };
+ 
++static void
++fairplay_reset(fairplay_t *fp)
++{
++    fairplay_v2_destroy(fp->v2);
++    fp->v2 = NULL;
++    fp->version = 0;
++    fp->keymsglen = 0;
++    OPENSSL_cleanse(fp->keymsg, sizeof(fp->keymsg));
++}
++
+ fairplay_t *
+ fairplay_init(logger_t *logger)
+ {
+@@ -41,7 +56,6 @@ fairplay_init(logger_t *logger)
+         return NULL;
+     }
+     fp->logger = logger;
+-
+     return fp;
+ }
+ 
+@@ -50,7 +64,22 @@ fairplay_setup(fairplay_t *fp, const unsigned char req[16], unsigned char res[14
+ {
+     assert(fp);
+ 
+-    if (req[4] != 0x03) {
++    fairplay_reset(fp);
++    if (req[4] == 0x02) {
++        fp->v2 = fairplay_v2_init();
++        if (!fp->v2) {
++            return FAIRPLAY_V2_NOMEM;
++        }
++        int ret = fairplay_v2_setup(fp->v2, req, res);
++        if (ret != FAIRPLAY_V2_OK) {
++            fairplay_reset(fp);
++            return ret;
++        }
++        fp->version = 2;
++        return 0;
++    }
++
++    if (req[4] != 0x03 || req[14] >= 4) {
+         /* Unsupported fairplay version */
+         return -1;
+     }
+@@ -58,6 +87,7 @@ fairplay_setup(fairplay_t *fp, const unsigned char req[16], unsigned char res[14
+     int mode = req[14];
+     memcpy(res, reply_message[mode], 142);
+     fp->keymsglen = 0;
++    fp->version = 3;
+     return 0;
+ }
+ 
+@@ -66,11 +96,19 @@ fairplay_handshake(fairplay_t *fp, const unsigned char req[164], unsigned char r
+ {
+     assert(fp);
+ 
+-    if (req[4] != 0x03) {
+-        /* Unsupported fairplay version */
++    if (req[4] == 0x02 && fp->version == 2 && fp->v2) {
++        return fairplay_v2_handshake(fp->v2, req, res);
++    }
++    if (req[4] != 0x03 || req[12] >= 4) {
++        fairplay_reset(fp);
+         return -1;
+     }
+ 
++    /* Keep accepting the v3 handshake independently of the setup request,
++     * as the original PlayFair implementation did. */
++    fairplay_reset(fp);
++    fp->version = 3;
++
+     memcpy(fp->keymsg, req, 164);
+     fp->keymsglen = 164;
+ 
+@@ -82,7 +120,14 @@ fairplay_handshake(fairplay_t *fp, const unsigned char req[164], unsigned char r
+ int
+ fairplay_decrypt(fairplay_t *fp, const unsigned char input[72], unsigned char output[16])
+ {
+-    if (fp->keymsglen != 164) {
++    assert(fp);
++
++    memset(output, 0, 16);
++    if (fp->version == 2 && fp->v2) {
++        return fairplay_v2_decrypt_key(fp->v2, input, output);
++    }
++
++    if (fp->version != 3 || fp->keymsglen != 164) {
+         return -1;
+     }
+ 
+@@ -90,8 +135,17 @@ fairplay_decrypt(fairplay_t *fp, const unsigned char input[72], unsigned char ou
+     return 0;
+ }
+ 
++unsigned int
++fairplay_get_version(const fairplay_t *fp)
++{
++    return fp ? fp->version : 0;
++}
++
+ void
+ fairplay_destroy(fairplay_t *fp)
+ {
++    if (fp) {
++        fairplay_reset(fp);
++    }
+     free(fp);
+ }
+diff --git a/lib/raop.c b/lib/raop.c
+index 07564e1..4b71aa2 100644
+--- a/lib/raop.c
++++ b/lib/raop.c
+@@ -1,4 +1,5 @@
+ /**  Copyright (C) 2011-2012  Juho Vähä-Herttua
++ *  Copyright (C) 2026  Omar Roth
+  *
+  *  This library is free software; you can redistribute it and/or
+  *  modify it under the terms of the GNU Lesser General Public
+@@ -120,6 +121,11 @@ struct raop_conn_s {
+     char *client_session_id;
+     bool authenticated;
+     bool have_active_remote;
++
++    /* Classic RAOP sends audio keys in ANNOUNCE, before transport SETUP. */
++    bool audio_announced;
++    unsigned char audio_key[RAOP_AESKEY_LEN];
++    unsigned char audio_iv[RAOP_AESIV_LEN];
+ };
+ typedef struct raop_conn_s raop_conn_t;
+ 
+@@ -425,6 +431,8 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+             }
+         } else if (!strcmp(method, "OPTIONS")) {
+             handler = &raop_handler_options;
++        } else if (!strcmp(method, "ANNOUNCE")) {
++            handler = &raop_handler_announce;
+         } else if (!strcmp(method, "SETUP")) {
+             raop->hls_pending = false;
+             handler = &raop_handler_setup;
+@@ -478,6 +486,10 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
+ 
+     if (handler != NULL) {
+         handler(conn, request, *response, &response_data, &response_datalen);
++        if (conn->audio_announced && raop->callbacks.conn_feedback) {
++            /* Classic RAOP does not send the plist protocol's /feedback. */
++            raop->callbacks.conn_feedback(raop->callbacks.cls);
++        }
+     } else {
+         logger_log(raop->logger, LOGGER_INFO,
+                    "Unhandled Client Request: %s %s %s", method, url, protocol);
+diff --git a/lib/raop_handlers.h b/lib/raop_handlers.h
+index b3f3b17..fe44310 100644
+--- a/lib/raop_handlers.h
++++ b/lib/raop_handlers.h
+@@ -1,5 +1,6 @@
+ /**
+  *  Copyright (C) 2018  Juho Vähä-Herttua
++ *  Copyright (C) 2026  Omar Roth
+  *
+  *  This library is free software; you can redistribute it and/or
+  *  modify it under the terms of the GNU Lesser General Public
+@@ -23,6 +24,7 @@
+ #include <ctype.h>
+ #include <stdlib.h>
+ #include <inttypes.h>
++#include "sdp.h"
+ #include <plist/plist.h>
+ #define AUDIO_SAMPLE_RATE 44100   /* all supported AirPlay audio format use this sample rate */
+ #define SECOND_IN_USECS 1000000
+@@ -554,42 +556,334 @@ raop_handler_fpsetup(raop_conn_t *conn,
+     int datalen = 0;
+ 
+     data = (unsigned char *) http_request_get_data(request, &datalen);
+-    if (datalen == 16) {
+-        *response_data = calloc(142, sizeof(char));
+-        if (*response_data) {
+-            http_response_add_header(response, "Content-Type", "application/octet-stream");
+-            if (!fairplay_setup(conn->fairplay, data, (unsigned char *) *response_data)) {
+-                *response_datalen = 142;
+-            } else {
+-                // Handle error?
+-                free(*response_data);
+-                *response_data = NULL;
++    if (!data || (datalen != 16 && datalen != 164)) {
++        logger_log(raop->logger, LOGGER_ERR, "Invalid fp-setup data length");
++        http_response_init(response, "RTSP/1.0", 400, "Bad Request");
++        return;
++    }
++    if (data[4] != 0x02 && data[4] != 0x03) {
++        logger_log(raop->logger, LOGGER_ERR, "Unsupported FairPlay version 0x%02x", data[4]);
++        http_response_init(response, "RTSP/1.0", 501, "Not Implemented");
++        return;
++    }
++
++    int reply_len = datalen == 16 ? 142 : 32;
++    char *reply = calloc(reply_len, sizeof(char));
++    if (!reply) {
++        http_response_init(response, "RTSP/1.0", 500, "Internal Server Error");
++        return;
++    }
++    int ret = datalen == 16 ? fairplay_setup(conn->fairplay, data, (unsigned char *) reply) :
++                             fairplay_handshake(conn->fairplay, data, (unsigned char *) reply);
++    if (ret != 0) {
++        logger_log(raop->logger, LOGGER_ERR, "FairPlay v%d setup failed (%d)", data[4], ret);
++        free(reply);
++        if (ret == -1) {
++            http_response_init(response, "RTSP/1.0", 400, "Bad Request");
++        } else {
++            http_response_init(response, "RTSP/1.0", 500, "Internal Server Error");
++        }
++        return;
++    }
++    http_response_add_header(response, "Content-Type", "application/octet-stream");
++    *response_data = reply;
++    *response_datalen = reply_len;
++}
++
++static void
++raop_handler_options(raop_conn_t *conn,
++                     http_request_t *request, http_response_t *response,
++                     char **response_data, int *response_datalen)
++{
++    http_response_add_header(response, "Public", "ANNOUNCE, SETUP, RECORD, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER");
++}
++
++#define AES_IV_SIZE 16
++#define EKEY_SIZE 72
++#define AES_KEY_SIZE 16
++
++/* Shared by SDP ANNOUNCE and the binary-plist SETUP flow. */
++static bool
++raop_handler_authorize(raop_conn_t *conn, http_request_t *request,
++                       http_response_t *response, const char *deviceID)
++{
++    raop_t *raop = conn->raop;
++    if (!deviceID) {
++        deviceID = "";
++    }
++    /* RFC2617 Digest authentication (md5 hash) of uxplay client-access password, if set */
++    if (!conn->authenticated && raop->callbacks.passwd) {
++        size_t pin_len = 4;
++        const char *authorization = NULL;
++        authorization = http_request_get_header(request, "Authorization");
++        if (!authorization) {
++            // if random_pw is set, but client has changed, unset it
++            if (raop->random_pw && strncmp(raop->random_pw + pin_len + 1,  deviceID, 17)) {
++                free(raop->random_pw);
++                raop->random_pw = NULL;
+             }
+         }
+-    } else if (datalen == 164) {
+-        *response_data = calloc(32, sizeof(char));
+-        if (*response_data) {
+-            http_response_add_header(response, "Content-Type", "application/octet-stream");
+-            if (!fairplay_handshake(conn->fairplay, data, (unsigned char *) *response_data)) {
+-                *response_datalen = 32;
++        int len = 0;
++        const char *password = raop->callbacks.passwd(raop->callbacks.cls, &len);
++        // len = -1 means use a random password for this connection; len = 0 means no password
++        if (len == -1 && raop->random_pw && raop->auth_fail_count >= MAX_PW_ATTEMPTS) {
++            // change random_pw after MAX_PW_ATTEMPTS  failed authentication attempts
++            logger_log(raop->logger, LOGGER_INFO, "Too many authentication failures: generate new random password");
++            free(raop->random_pw);
++            raop->random_pw = NULL;
++        }
++        if (len == -1 && !raop->random_pw) {
++            // get and store 4 random digits
++            int pin_4  = random_pin();
++            if (pin_4 < 0) {
++                logger_log(raop->logger, LOGGER_ERR, "Failed to generate random pin");
++                pin_4 = 1234;
++            }
++            if ((raop->random_pw =  (char *) calloc(pin_len + 1 + 18, sizeof(char)))) {
++                char *pin = raop->random_pw;
++                snprintf(pin, pin_len + 1, "%04u", pin_4 % 10000);
++                pin[pin_len] = '\0';
++                snprintf(pin + pin_len + 1, 18, "%s", deviceID);
+             } else {
+-                // Handle error?
+-                free(*response_data);
+-                *response_data = NULL;
++                logger_log(raop->logger, LOGGER_ERR, "Failed to allocate raop->random_pw");
+             }
++            raop->auth_fail_count = 0;
++        }
++        if (len == -1 && !authorization && raop->random_pw) {
++            if (raop->callbacks.display_pin) {
++                raop->callbacks.display_pin(raop->callbacks.cls, raop->random_pw);
++            }
++            logger_log(raop->logger, LOGGER_INFO, "*** CLIENT MUST NOW ENTER PIN = \"%s\" AS AIRPLAY PASSWORD", raop->random_pw);
++            raop->auth_fail_count++;
++        }
++        if (len && !conn->authenticated) {
++            if (len == -1) {
++                password = (const char *) raop->random_pw;
++            }
++            char nonce_string[33] = { '\0' };
++            //bool stale = false;  //not implemented
++            if (len && authorization) {
++                const char *nonce = strstr(authorization, "nonce=\"");
++                nonce = nonce ? nonce + strlen("nonce=\"") : NULL;
++                if (nonce) {
++                    const char *end = strchr(nonce, '\"');
++                    if (end && end == nonce + 32) {
++                        strncpy(nonce_string, nonce, 32);
++                    }
++                }
++                const char *method = http_request_get_method(request);
++                conn->authenticated = pairing_digest_verify(method, authorization, password);
++                if (!conn->authenticated) {
++                    // if random_pw is used, the auth_fail_count will be the number of times it is displayed after creation
++                    if (len != -1) {
++                        raop->auth_fail_count++;
++                    }
++                    logger_log(raop->logger, LOGGER_INFO, "*** authentication failure: count = %u", raop->auth_fail_count);
++                }
++                if (conn->authenticated) {
++                    //printf("initial authenticatication OK\n");
++                    conn->authenticated = raop->nonce && !strcmp(nonce_string, raop->nonce);
++                    if (!conn->authenticated) {
++                        logger_log(raop->logger, LOGGER_INFO, "authentication rejected (nonce mismatch) %s %s",
++                                   nonce_string, raop->nonce ? raop->nonce : "");
++                    }
++                }
++                if (conn->authenticated && raop->random_pw) {
++                    free (raop->random_pw);
++                    raop->random_pw = NULL;
++                }
++                if (raop->nonce) {
++                    free(raop->nonce);
++                    raop->nonce = NULL;
++                }
++                logger_log(raop->logger, LOGGER_INFO, "Client authentication %s", (conn->authenticated ? "success" : "failure"));
++            }
++            if (!conn->authenticated) {
++                /* create a nonce */
++                const char *url = http_request_get_url(request);
++                unsigned char nonce[16] = { '\0' };
++                int len = 16;
++                uint64_t now = raop_ntp_get_local_time();
++                pairing_session_make_nonce(conn->session, &now, url, nonce, len);
++                if (raop->nonce) {
++                    free(raop->nonce);
++                }
++                raop->nonce = utils_hex_to_string(nonce, len);
++                char response_text[80] = "Digest realm=\"raop\", nonce=\"";
++                strncat(response_text, raop->nonce, 80 - strlen(response_text) - 1);
++                strncat(response_text, "\"", 80 - strlen(response_text) - 1);
++                http_response_init(response, "RTSP/1.0", 401, "Unauthorized");
++                http_response_add_header(response, "WWW-Authenticate", response_text);
++                return false;
++            }
++        }
++    }
++    return true;
++}
++
++static void
++raop_handler_announce(raop_conn_t *conn,
++                      http_request_t *request, http_response_t *response,
++                      char **response_data, int *response_datalen)
++{
++    raop_t *raop = conn->raop;
++    const char *content_type = http_request_get_header(request, "Content-Type");
++    int datalen = 0;
++    const char *data = http_request_get_data(request, &datalen);
++    if (!content_type || strcmp(content_type, "application/sdp")) {
++        http_response_init(response, "RTSP/1.0", 415, "Unsupported Media Type");
++        return;
++    }
++    if (conn->raop_rtp || conn->raop_ntp || conn->raop_rtp_mirror) {
++        http_response_init(response, "RTSP/1.0", 455, "Method Not Valid in This State");
++        return;
++    }
++    sdp_audio_t audio;
++    int ret = sdp_parse_audio(data, datalen, &audio);
++    if (ret != SDP_AUDIO_OK) {
++        if (ret == SDP_AUDIO_NOMEM) {
++            http_response_init(response, "RTSP/1.0", 500, "Internal Server Error");
++        } else if (ret == SDP_AUDIO_UNSUPPORTED) {
++            http_response_init(response, "RTSP/1.0", 415, "Unsupported Media Type");
++        } else {
++            http_response_init(response, "RTSP/1.0", 400, "Bad Request");
+         }
+-    } else {
+-        logger_log(raop->logger, LOGGER_ERR, "Invalid fp-setup data length");
+         return;
+     }
++    char remote[40] = {0};
++    utils_ipaddress_to_string(conn->remotelen, conn->remote, conn->zone_id, remote, sizeof(remote));
++    const char *client_id = http_request_get_header(request, "Client-Instance");
++    if (!client_id) {
++        client_id = remote;
++    }
++    if (!raop_handler_authorize(conn, request, response, client_id)) {
++        return;
++    }
++    bool admit_client = true;
++    if (raop->callbacks.report_client_request) {
++        char *name = (char *) http_request_get_header(request, "User-Agent");
++        raop->callbacks.report_client_request(raop->callbacks.cls, (char *) client_id,
++                                             "RAOP", name ? name : "Audio client", &admit_client);
++    }
++    if (!admit_client) {
++        http_response_init(response, "RTSP/1.0", 401, "Unauthorized");
++        return;
++    }
++    unsigned char aeskey[AES_KEY_SIZE];
++    ret = fairplay_decrypt(conn->fairplay, audio.ekey, aeskey);
++    if (ret != 0) {
++        logger_log(raop->logger, LOGGER_ERR, "ANNOUNCE: FairPlay audio key unwrap failed (%d)", ret);
++        http_response_init(response, "RTSP/1.0", 500, "Internal Server Error");
++        return;
++    }
++    /* Classic RAOP uses this key directly, without the mirroring ECDH hash. */
++    memcpy(conn->audio_key, aeskey, sizeof(aeskey));
++    memcpy(conn->audio_iv, audio.iv, sizeof(audio.iv));
++    conn->audio_announced = true;
++    logger_log(raop->logger, LOGGER_DEBUG, "ANNOUNCE: ALAC 44100/16/2, 352 samples per frame");
++}
++
++static bool
++raop_transport_port(const char *transport, const char *name, unsigned short *port)
++{
++    const char *field = transport;
++    bool found = false;
++    while ((field = strchr(field, ';'))) {
++        field++;
++        while (*field == ' ' || *field == '\t') {
++            field++;
++        }
++        if (strncmp(field, name, strlen(name))) {
++            continue;
++        }
++        const char *value = field + strlen(name);
++        if (found || *value < '0' || *value > '9') {
++            return false;
++        }
++        char *end = NULL;
++        unsigned long number = strtoul(value, &end, 10);
++        while (*end == ' ' || *end == '\t') {
++            end++;
++        }
++        if (!number || number > 65535 || (*end && *end != ';')) {
++            return false;
++        }
++        *port = (unsigned short) number;
++        found = true;
++    }
++    return found;
+ }
+ 
+ static void
+-raop_handler_options(raop_conn_t *conn,
+-                     http_request_t *request, http_response_t *response,
+-                     char **response_data, int *response_datalen)
++raop_handler_setup_audio(raop_conn_t *conn, http_request_t *request,
++                         http_response_t *response, const char *transport)
+ {
+-    http_response_add_header(response, "Public", "SETUP, RECORD, FLUSH, TEARDOWN, OPTIONS, GET_PARAMETER, SET_PARAMETER");
++    raop_t *raop = conn->raop;
++    if (!conn->audio_announced || conn->raop_rtp || conn->raop_ntp || conn->raop_rtp_mirror) {
++        http_response_init(response, "RTSP/1.0", 455, "Method Not Valid in This State");
++        return;
++    }
++    if (strncmp(transport, "RTP/AVP/UDP;", 12)) {
++        http_response_init(response, "RTSP/1.0", 461, "Unsupported Transport");
++        return;
++    }
++    unsigned short remote_cport = 0, remote_tport = 0;
++    if (!raop_transport_port(transport, "control_port=", &remote_cport) ||
++        !raop_transport_port(transport, "timing_port=", &remote_tport)) {
++        http_response_init(response, "RTSP/1.0", 400, "Bad Request");
++        return;
++    }
++    char remote[40] = {0};
++    if (!utils_ipaddress_to_string(conn->remotelen, conn->remote, conn->zone_id, remote, sizeof(remote))) {
++        http_response_init(response, "RTSP/1.0", 500, "Internal Server Error");
++        return;
++    }
++    timing_protocol_t protocol = TP_UNSPECIFIED;
++    unsigned short tport = raop->timing_lport, cport = raop->control_lport, dport = raop->data_lport;
++    conn->raop_ntp = raop_ntp_init(raop->logger, &raop->callbacks, remote,
++                                  conn->remotelen, remote_tport, &protocol);
++    if (!conn->raop_ntp) {
++        goto setup_audio_failed;
++    }
++    if (raop_ntp_start(conn->raop_ntp, &tport) < 0) {
++        goto setup_audio_failed;
++    }
++    conn->raop_rtp = raop_rtp_init(raop->logger, &raop->callbacks, conn->raop_ntp,
++                                  remote, conn->remotelen, conn->audio_key, conn->audio_iv);
++    if (!conn->raop_rtp) {
++        goto setup_audio_failed;
++    }
++    const char *dacp_id = http_request_get_header(request, "DACP-ID");
++    const char *active_remote = http_request_get_header(request, "Active-Remote");
++    if (dacp_id && active_remote) {
++        raop_rtp_remote_control_id(conn->raop_rtp, dacp_id, active_remote);
++    }
++    unsigned char ct = 2;
++    unsigned short spf = 352;
++    unsigned int sr = AUDIO_SAMPLE_RATE;
++    bool using_screen = false, is_media = true;
++    uint64_t audio_format = 0; /* SDP does not supply the plist audioFormat field. */
++    if (raop->callbacks.audio_get_format) {
++        raop->callbacks.audio_get_format(raop->callbacks.cls, &ct, &spf,
++                                         &using_screen, &is_media, &audio_format);
++    }
++    raop_rtp_set_audio_sync(conn->raop_rtp, fairplay_get_version(conn->fairplay) == 2);
++    raop_rtp_start_audio(conn->raop_rtp, &remote_cport, &cport, &dport, &ct, &sr);
++    if (!raop_rtp_is_running(conn->raop_rtp)) {
++        goto setup_audio_failed;
++    }
++    char buffer[160];
++    snprintf(buffer, sizeof(buffer), "RTP/AVP/UDP;unicast;mode=record;server_port=%hu;control_port=%hu;timing_port=%hu",
++             dport, cport, tport);
++    http_response_add_header(response, "Transport", buffer);
++    http_response_add_header(response, "Session", "1");
++    return;
++setup_audio_failed:
++    raop_rtp_destroy(conn->raop_rtp);
++    conn->raop_rtp = NULL;
++    raop_ntp_destroy(conn->raop_ntp);
++    conn->raop_ntp = NULL;
++    http_response_init(response, "RTSP/1.0", 500, "Internal Server Error");
+ }
+ 
+ static void
+@@ -597,6 +891,19 @@ raop_handler_setup(raop_conn_t *conn,
+                    http_request_t *request, http_response_t *response,
+                    char **response_data, int *response_datalen)
+ {
++    const char *transport = http_request_get_header(request, "Transport");
++    if (transport) {
++        raop_handler_setup_audio(conn, request, response, transport);
++        return;
++    }
++    if (conn->audio_announced) {
++        http_response_init(response, "RTSP/1.0", 400, "Bad Request");
++        return;
++    }
++    unsigned char aesiv[AES_IV_SIZE] = { 0 };
++    unsigned char eaeskey[EKEY_SIZE] = { 0 };
++    unsigned char aeskey[AES_KEY_SIZE] = { 0 };	
++
+     raop_t *raop = conn->raop;
+     const char *dacp_id = NULL;
+     const char *active_remote_header = NULL;
+@@ -642,106 +949,11 @@ raop_handler_setup(raop_conn_t *conn,
+         plist_get_string_val(req_deviceid_node, &deviceID);  
+ 
+ 
+-        /* RFC2617 Digest authentication (md5 hash) of uxplay client-access password, if set */
+-        if (!conn->authenticated && raop->callbacks.passwd) {
+-            size_t pin_len = 4;
+-            const char *authorization = NULL;
+-            authorization = http_request_get_header(request, "Authorization");
+-            if (!authorization) {
+-                // if random_pw is set, but client has changed, unset it 
+-                if (raop->random_pw && strncmp(raop->random_pw + pin_len + 1,  deviceID, 17)) {
+-                    free(raop->random_pw);
+-                    raop->random_pw = NULL;
+-                }
+-            }
+-            int len = 0;
+-            const char *password = raop->callbacks.passwd(raop->callbacks.cls, &len);
+-            // len = -1 means use a random password for this connection; len = 0 means no password
+-            if (len == -1 && raop->random_pw && raop->auth_fail_count >= MAX_PW_ATTEMPTS) {
+-                // change random_pw after MAX_PW_ATTEMPTS  failed authentication attempts
+-                logger_log(raop->logger, LOGGER_INFO, "Too many authentication failures: generate new random password");
+-                free(raop->random_pw);
+-                raop->random_pw = NULL;
+-            }
+-            if (len == -1 && !raop->random_pw) {
+-                // get and store 4 random digits
+-                int pin_4  = random_pin();
+-                if (pin_4 < 0) {
+-                    logger_log(raop->logger, LOGGER_ERR, "Failed to generate random pin");
+-                    pin_4 = 1234;
+-                }
+-                if ((raop->random_pw =  (char *) calloc(pin_len + 1 + 18, sizeof(char)))) {
+-                    char *pin = raop->random_pw;
+-                    snprintf(pin, pin_len + 1, "%04u", pin_4 % 10000);
+-                    pin[pin_len] = '\0';
+-                    snprintf(pin + pin_len + 1, 18, "%s", deviceID);
+-                } else {
+-                    logger_log(raop->logger, LOGGER_ERR, "Failed to allocate raop->random_pw");
+-                }
+-                raop->auth_fail_count = 0;
+-            }
+-            if (len == -1 && !authorization && raop->random_pw) {
+-                if (raop->callbacks.display_pin) {
+-                    raop->callbacks.display_pin(raop->callbacks.cls, raop->random_pw);
+-                }
+-                logger_log(raop->logger, LOGGER_INFO, "*** CLIENT MUST NOW ENTER PIN = \"%s\" AS AIRPLAY PASSWORD", raop->random_pw);
+-                raop->auth_fail_count++;
+-            }
+-	    if (len && !conn->authenticated) {
+- 	        if (len == -1) {
+-                    password = (const char *) raop->random_pw;
+-                }
+-                char nonce_string[33] = { '\0' };
+-                //bool stale = false;  //not implemented
+-                if (len && authorization) {
+-                    const char *ptr = strstr(authorization, "nonce=\"") +  strlen("nonce=\"");
+-                    strncpy(nonce_string, ptr, 32);
+-                    const char *method = http_request_get_method(request);
+-                    conn->authenticated = pairing_digest_verify(method, authorization, password);
+-		    if (!conn->authenticated) {
+-                        // if random_pw is used, the auth_fail_count will be the number of times it is displayed after creation
+-                        if (len != -1) {
+-                            raop->auth_fail_count++;
+-                        }
+-                        logger_log(raop->logger, LOGGER_INFO, "*** authentication failure: count = %u", raop->auth_fail_count);
+-                    }
+-                    if (conn->authenticated) {
+-                        //printf("initial authenticatication OK\n");
+-                        conn->authenticated = conn->authenticated && !strcmp(nonce_string, raop->nonce);
+-                        if (!conn->authenticated) {
+-                            logger_log(raop->logger, LOGGER_INFO, "authentication rejected (nonce mismatch) %s %s",
+-                                       nonce_string, raop->nonce);
+-                        }			
+-                    }
+-                    if (conn->authenticated && raop->random_pw) {
+-                        free (raop->random_pw);
+-                        raop->random_pw = NULL;
+-                    }
+-                    if (raop->nonce) {
+-                        free(raop->nonce);
+-                        raop->nonce = NULL;
+-                    }
+-                    logger_log(raop->logger, LOGGER_INFO, "Client authentication %s", (conn->authenticated ? "success" : "failure"));
+-                }
+-                if (!conn->authenticated) {
+-                    /* create a nonce */
+-                    const char *url = http_request_get_url(request);
+-                    unsigned char nonce[16] = { '\0' };
+-                    int len = 16;
+-                    uint64_t now = raop_ntp_get_local_time();
+-                    assert (!pairing_session_make_nonce(conn->session, &now, url, nonce, len));
+-                    if (raop->nonce) {
+-                        free(raop->nonce);
+-                    }
+-                    raop->nonce = utils_hex_to_string(nonce, len);
+-                    char response_text[80] = "Digest realm=\"raop\", nonce=\"";
+-                    strncat(response_text, raop->nonce, 80 - strlen(response_text) - 1);
+-                    strncat(response_text, "\"", 80 - strlen(response_text) - 1);
+-                    http_response_init(response, "RTSP/1.0", 401, "Unauthorized");
+-                    http_response_add_header(response, "WWW-Authenticate", response_text);
+-                    return;
+-                }
+-            }
++        if (!raop_handler_authorize(conn, request, response, deviceID)) {
++            plist_free(req_root_node);
++            plist_free(res_root_node);
++            plist_mem_free(deviceID);
++            return;
+         }
+ 	
+         char* eiv = NULL;
+@@ -779,11 +991,9 @@ raop_handler_setup(raop_conn_t *conn,
+         }
+ 
+         plist_get_data_val(req_eiv_node, &eiv, &eiv_len);
+-        memcpy(aesiv, eiv, 16);
+-        free(eiv);	
+         logger_log(raop->logger, LOGGER_DEBUG, "eiv_len = %llu", eiv_len);
+         if (logger_debug) {
+-            char* str = utils_data_to_string(aesiv, 16, 16);
++            char* str = utils_data_to_string((unsigned char *) eiv, (int) eiv_len, 16);
+             logger_log(raop->logger, LOGGER_DEBUG, "16 byte aesiv (needed for AES-CBC audio decryption iv):\n%s", str);
+             free(str);
+         }
+@@ -791,17 +1001,39 @@ raop_handler_setup(raop_conn_t *conn,
+         char* ekey = NULL;
+         uint64_t ekey_len = 0;
+         plist_get_data_val(req_ekey_node, &ekey, &ekey_len);
+-        memcpy(eaeskey,ekey,72);
+-        free(ekey);
+         logger_log(raop->logger, LOGGER_DEBUG, "ekey_len = %llu", ekey_len);
+         // eaeskey is 72 bytes, aeskey is 16 bytes
+         if (logger_debug) {
+-            char *str = utils_data_to_string((unsigned char *) eaeskey, ekey_len, 16);
++            char *str = utils_data_to_string((unsigned char *) ekey, (int) ekey_len, 16);
+             logger_log(raop->logger, LOGGER_DEBUG, "ekey:\n%s", str);
+             free (str);
+         }
+-        int ret = fairplay_decrypt(conn->fairplay, (unsigned char*) eaeskey, aeskey);
++	
++        int ret = -1;
++        if (eiv_len == AES_IV_SIZE && ekey_len == EKEY_SIZE) {
++            memcpy(aesiv, eiv, AES_IV_SIZE);
++            memcpy(eaeskey,ekey, EKEY_SIZE);
++            ret = 0;
++        }
++        free(eiv);	
++        free(ekey);
++        if (ret < 0) {
++            logger_log(raop->logger, LOGGER_ERR, "SETUP 1: invalid EIV/EKEY sizes (%" PRIu64 ",%" PRIu64 ") != (16,72)", eiv_len, ekey_len);
++            plist_free(req_root_node);
++            plist_free(res_root_node);
++            http_response_init(response, "RTSP/1.0", 400, "Bad Request");
++            return;
++        }
++
++        ret = fairplay_decrypt(conn->fairplay, (unsigned char*) eaeskey, aeskey);
+         logger_log(raop->logger, LOGGER_DEBUG, "fairplay_decrypt ret = %d", ret);
++        if (ret != 0) {
++            logger_log(raop->logger, LOGGER_ERR, "SETUP: FairPlay audio key unwrap failed (%d)", ret);
++            plist_free(req_root_node);
++            plist_free(res_root_node);
++            http_response_init(response, "RTSP/1.0", 500, "Internal Server Error");
++            return;
++        }
+         if (logger_debug) {
+             char *str = utils_data_to_string(aeskey, 16, 16);
+             logger_log(raop->logger, LOGGER_DEBUG, "16 byte aeskey (fairplay-decrypted from ekey):\n%s", str);
+@@ -906,6 +1138,10 @@ raop_handler_setup(raop_conn_t *conn,
+         conn->raop_ntp = NULL;
+         conn->raop_rtp = NULL;
+         conn->raop_rtp_mirror = NULL;
++        /* Plist clients send explicit /feedback requests. Classic RAOP uses
++         * RTP and timing traffic as heartbeats instead. */
++        raop_callbacks_t media_callbacks = raop->callbacks;
++        media_callbacks.conn_feedback = NULL;
+         char remote[40] = { 0 };
+         int len = utils_ipaddress_to_string(conn->remotelen, conn->remote, conn->zone_id, remote, (int) sizeof(remote));
+         if (!len || len > (int) sizeof(remote)) {
+@@ -916,10 +1152,10 @@ raop_handler_setup(raop_conn_t *conn,
+                        conn->remotelen, conn->zone_id, str, remote);
+             free(str);
+         }
+-        conn->raop_ntp = raop_ntp_init(raop->logger, &raop->callbacks, remote,
++        conn->raop_ntp = raop_ntp_init(raop->logger, &media_callbacks, remote,
+                                        conn->remotelen, (unsigned short) timing_rport, &time_protocol);
+         raop_ntp_start(conn->raop_ntp, &timing_lport);
+-        conn->raop_rtp = raop_rtp_init(raop->logger, &raop->callbacks, conn->raop_ntp,
++        conn->raop_rtp = raop_rtp_init(raop->logger, &media_callbacks, conn->raop_ntp,
+                                        remote, conn->remotelen, aeskey, aesiv);
+         conn->raop_rtp_mirror = raop_rtp_mirror_init(raop->logger, &raop->callbacks,
+                                                      conn->raop_ntp, remote, conn->remotelen, aeskey);
+@@ -1027,6 +1263,7 @@ raop_handler_setup(raop_conn_t *conn,
+                 }
+ 
+                 if (conn->raop_rtp) {
++                    raop_rtp_set_audio_sync(conn->raop_rtp, fairplay_get_version(conn->fairplay) == 2);
+                     raop_rtp_start_audio(conn->raop_rtp, &remote_cport, &cport, &dport, &ct, &sr);
+                     logger_log(raop->logger, LOGGER_DEBUG, "RAOP initialized success");
+                 } else {
+@@ -1254,6 +1491,21 @@ raop_handler_teardown(raop_conn_t *conn,
+ {
+     /* get the teardown request type(s):  (type 96, 110, or none) */
+     raop_t *raop = conn->raop;
++    if (conn->audio_announced) {
++        raop_rtp_destroy(conn->raop_rtp);
++        conn->raop_rtp = NULL;
++        raop_ntp_destroy(conn->raop_ntp);
++        conn->raop_ntp = NULL;
++        conn->audio_announced = false;
++        memset(conn->audio_key, 0, sizeof(conn->audio_key));
++        memset(conn->audio_iv, 0, sizeof(conn->audio_iv));
++        if (raop->callbacks.audio_stop_coverart_rendering) {
++            raop->callbacks.audio_stop_coverart_rendering(raop->callbacks.cls);
++        }
++        http_response_add_header(response, "Connection", "close");
++        http_response_set_disconnect(response, 1);
++        return;
++    }
+     const char *data = NULL;
+     int data_len = 0;
+     bool teardown_96 = false, teardown_110 = false;
+diff --git a/lib/raop_ntp.c b/lib/raop_ntp.c
+index 7da009d..f7e377e 100644
+--- a/lib/raop_ntp.c
++++ b/lib/raop_ntp.c
+@@ -1,5 +1,6 @@
+ /*
+  * Copyright (c) 2019 dsafa22 and 2014 Joakim Plate, modified by Florian Draschbacher,
++ * Copyright (C) 2026  Omar Roth
+  * All Rights Reserved.
+  *
+  * This library is free software; you can redistribute it and/or
+@@ -401,7 +402,7 @@ raop_ntp_thread(void *arg)
+     return 0;
+ }
+ 
+-void
++int
+ raop_ntp_start(raop_ntp_t *raop_ntp, unsigned short *timing_lport)
+ {
+     logger_log(raop_ntp->logger, LOGGER_DEBUG, "raop_ntp starting time");
+@@ -415,7 +416,7 @@ raop_ntp_start(raop_ntp_t *raop_ntp, unsigned short *timing_lport)
+     MUTEX_LOCK(raop_ntp->run_mutex);
+     if (raop_ntp->running || !raop_ntp->joined) {
+         MUTEX_UNLOCK(raop_ntp->run_mutex);
+-        return;
++        return -1;
+     }
+ 
+     /* Initialize ports and sockets */
+@@ -426,7 +427,7 @@ raop_ntp_start(raop_ntp_t *raop_ntp, unsigned short *timing_lport)
+     if (raop_ntp_init_socket(raop_ntp, use_ipv6) < 0) {
+         logger_log(raop_ntp->logger, LOGGER_ERR, "raop_ntp initializing timing socket failed");
+         MUTEX_UNLOCK(raop_ntp->run_mutex);
+-        return;
++        return -1;
+     }
+     *timing_lport = raop_ntp->timing_lport;
+ 
+@@ -436,6 +437,7 @@ raop_ntp_start(raop_ntp_t *raop_ntp, unsigned short *timing_lport)
+     
+     THREAD_CREATE(raop_ntp->thread, raop_ntp_thread, raop_ntp);
+     MUTEX_UNLOCK(raop_ntp->run_mutex);
++    return 0;
+ }
+ 
+ void
+diff --git a/lib/raop_ntp.h b/lib/raop_ntp.h
+index ad7a1ad..a44020a 100644
+--- a/lib/raop_ntp.h
++++ b/lib/raop_ntp.h
+@@ -27,7 +27,7 @@ typedef struct raop_ntp_s raop_ntp_t;
+ 
+ typedef enum timing_protocol_e { NTP, TP_NONE, TP_OTHER, TP_UNSPECIFIED } timing_protocol_t;
+ 
+-void raop_ntp_start(raop_ntp_t *raop_ntp, unsigned short *timing_lport);
++int raop_ntp_start(raop_ntp_t *raop_ntp, unsigned short *timing_lport);
+ 
+ void raop_ntp_stop(raop_ntp_t *raop_ntp);
+ 
+diff --git a/lib/raop_rtp.c b/lib/raop_rtp.c
+index 64eb7fb..a45d275 100644
+--- a/lib/raop_rtp.c
++++ b/lib/raop_rtp.c
+@@ -1,5 +1,6 @@
+ /**
+  *  Copyright (C) 2011-2012  Juho Vähä-Herttua
++ *  Copyright (C) 2026  Omar Roth
+  *
+  *  This library is free software; you can redistribute it and/or
+  *  modify it under the terms of the GNU Lesser General Public
+@@ -109,6 +110,7 @@ struct raop_rtp_s {
+ 
+     /* audio compression type: ct = 2 (ALAC), ct = 8 (AAC_ELD) (ct = 4 would be AAC-MAIN) */
+     unsigned char ct;
++    bool sync_audio;
+ };
+ 
+ static int
+@@ -578,6 +580,10 @@ raop_rtp_thread_udp(void *arg)
+                 continue;
+             }
+ 
++            if ((packet[0] & 0xc0) == 0x80 && raop_rtp->callbacks.conn_feedback) {
++                raop_rtp->callbacks.conn_feedback(raop_rtp->callbacks.cls);
++            }
++
+             if (!raop_rtp->initial_sync &&  raop_rtp->ct == 8 && video_arrival_offset) {
+                 /* estimate a fake initial remote timestamp for video  synchronization  with AAC audio before the first rtp sync */
+                  uint64_t ts = raop_ntp_get_local_time() - video_arrival_offset;
+@@ -616,6 +622,7 @@ raop_rtp_thread_udp(void *arg)
+                     audio_data.data_len = payload_size;
+                     audio_data.data = payload;
+                     audio_data.ct = raop_rtp->ct;
++                    audio_data.sync_status = raop_rtp->sync_audio;
+                     audio_data.ntp_time_remote = rtp_time_to_client_ntp(raop_rtp, rtp_timestamp);
+                     audio_data.ntp_time_local  = raop_ntp_convert_remote_time(raop_rtp->ntp, audio_data.ntp_time_remote);
+ 
+@@ -692,6 +699,13 @@ raop_rtp_start_audio(raop_rtp_t *raop_rtp,  unsigned short *control_rport, unsig
+     MUTEX_UNLOCK(raop_rtp->run_mutex);
+ }
+ 
++void
++raop_rtp_set_audio_sync(raop_rtp_t *raop_rtp, bool sync_audio)
++{
++    assert(raop_rtp);
++    raop_rtp->sync_audio = sync_audio;
++}
++
+ void
+ raop_rtp_set_volume(raop_rtp_t *raop_rtp, float volume)
+ {
+diff --git a/lib/raop_rtp.h b/lib/raop_rtp.h
+index d9f5476..05cfa1f 100644
+--- a/lib/raop_rtp.h
++++ b/lib/raop_rtp.h
+@@ -35,6 +35,7 @@ raop_rtp_t *raop_rtp_init(logger_t *logger, raop_callbacks_t *callbacks, raop_nt
+ void raop_rtp_start_audio(raop_rtp_t *raop_rtp, unsigned short *control_rport, unsigned short *control_lport,
+                           unsigned short *data_lport, unsigned char *ct, unsigned int *sr);
+ 
++void raop_rtp_set_audio_sync(raop_rtp_t *raop_rtp, bool sync_audio);
+ void raop_rtp_set_volume(raop_rtp_t *raop_rtp, float volume);
+ void raop_rtp_set_metadata(raop_rtp_t *raop_rtp, const char *data, int datalen);
+ void raop_rtp_set_coverart(raop_rtp_t *raop_rtp, const char *data, int datalen);

@@ -47,5 +47,7 @@ object NativeBridge {
     external fun nativeServerAudioSetClientGain(handle: Long, gain: Float)
     external fun nativeServerAudioFormat(handle: Long, ct: Int, spf: Int)
     // fills direct buffer with packed debug snapshot; false if audio isn't running
+    // rtp time (44.1 kHz, wraps at 32 bits) of the audio being played, -1 if none
+    external fun nativeGetAudioRtp(handle: Long): Long
     external fun nativeServerAudioDebug(handle: Long, buf: java.nio.ByteBuffer): Boolean
 }

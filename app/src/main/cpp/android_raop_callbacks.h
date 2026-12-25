@@ -37,6 +37,7 @@ typedef struct {
     jmethodID on_audio_flush;
     jmethodID on_audio_resume;
     int audio_flushed;
+    int64_t audio_rtp; /* rtp time of the last packet handed to the decoder, -1 if none */
     int h265_enabled;
     int require_pin;
     char *registered_keys[16];

@@ -163,10 +163,23 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     @Volatile private var _progressBaseTime = 0L
 
     fun currentPositionMs(): Long {
-        if (_progressBaseTime == 0L || !_playing.value) return _positionMs.value
+        if (!_playing.value) return _positionMs.value
+        _audioClockMs()?.let { return it }
+        if (_progressBaseTime == 0L) return _positionMs.value
         val elapsed = SystemClock.elapsedRealtime() - _progressBaseTime
         return (_progressBaseMs + elapsed).coerceIn(0, _durationMs.value)
     }
+
+    // position of the audio actually being played; progress messages alone drift from it
+    private fun _audioClockMs(): Long? {
+        val start = _trackStartRtp
+        if (start < 0 || !_audioOnly.value || nativeHandle == 0L) return null
+        val rtp = NativeBridge.nativeGetAudioRtp(nativeHandle)
+        if (rtp < 0) return null
+        val frames = (rtp - start).toInt() // rtp time wraps at 32 bits
+        return (frames * 1000L / 44_100 - AUDIO_OUTPUT_DELAY_MS).coerceIn(0, _durationMs.value.coerceAtLeast(0))
+    }
+    @Volatile private var _trackStartRtp = -1L
 
     var dacpController: DacpController? = null
         private set
@@ -857,6 +870,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             _videoPollSuppressed = false
             _coverArtBytes = null
             _trackInfo.value = TrackInfo()
+            _trackStartRtp = -1
             _positionMs.value = 0
             _durationMs.value = 0
             dacpController?.reset()
@@ -890,7 +904,15 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
 
     override fun onMetadata(data: ByteArray) {
         val map = DmapParser.parse(data)
-        val info = TrackInfo.fromDmap(map, _trackInfo.value.coverArt)
+        val prev = _trackInfo.value
+        val info = TrackInfo.fromDmap(map, prev.coverArt)
+        // metadata arrives seconds ahead of the first progress of a new track: start from zero
+        // instead of showing the previous track's position
+        if (info.title != prev.title || info.artist != prev.artist || info.album != prev.album) {
+            _trackStartRtp = -1
+            _progressBaseTime = 0
+            _positionMs.value = 0
+        }
         _trackInfo.value = info
         if (info.durationMs > 0) _durationMs.value = info.durationMs
         _updateMediaMetadata()
@@ -912,6 +934,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         val durMs = ((end - start) / rate * 1000).toLong().coerceAtLeast(0)
         // pause/resume transitions emit degenerate progress; keep the last good value
         if (durMs <= 0) return
+        _trackStartRtp = start
         _positionMs.value = posMs
         _durationMs.value = durMs
         // Do not force playing=true: buffered RAOP progress keeps arriving after a local
@@ -971,6 +994,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
             mediaSession?.isActive = false
             _coverArtBytes = null
             _trackInfo.value = TrackInfo()
+            _trackStartRtp = -1
             _positionMs.value = 0
             _durationMs.value = 0
             _updateMediaNotification()
@@ -1005,12 +1029,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         } else {
             // freeze extrapolated position before clearing the playing flag
             // (currentPositionMs() short-circuits once _playing is false)
-            val frozen = if (_progressBaseTime != 0L) {
-                val elapsed = SystemClock.elapsedRealtime() - _progressBaseTime
-                (_progressBaseMs + elapsed).coerceIn(0, _durationMs.value.coerceAtLeast(0))
-            } else {
-                _positionMs.value
-            }
+            val frozen = currentPositionMs()
             _positionMs.value = frozen
             _progressBaseMs = frozen
             _progressBaseTime = 0
@@ -1267,6 +1286,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         private const val CLIENT_VOL_MAX_STEPS = 32
         private const val CLIENT_VOL_TIMEOUT_MS = 800L
         private const val FLUSH_PAUSE_DELAY_MS = 350L
+        // decoder to speaker: output buffer plus jitter cushion
+        private const val AUDIO_OUTPUT_DELAY_MS = 150L
         private const val CHANNEL_ID = "airplay_service"
         private const val NOTIFICATION_ID = 1
         const val ACTION_PLAY_PAUSE = "io.github.jqssun.airplay.PLAY_PAUSE"

@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
 import io.github.jqssun.airplay.Pref
 import io.github.jqssun.airplay.Prefs
+import io.github.jqssun.airplay.audio.LyricLine
+import io.github.jqssun.airplay.audio.Lyrics
 import io.github.jqssun.airplay.audio.TrackInfo
 import io.github.jqssun.airplay.get
 import io.github.jqssun.airplay.observe
@@ -23,6 +25,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -223,8 +228,24 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
         override fun initialValue() = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     }
 
+    private val _lyrics = MutableStateFlow<List<LyricLine>>(emptyList())
+    val lyrics: StateFlow<List<LyricLine>> = _lyrics.asStateFlow()
+
+    /** Live position for lyrics; [audioPositionMs] is only polled. */
+    fun currentAudioPositionMs(): Long = service?.currentPositionMs() ?: 0L
+
     init {
         loadPersistedLogs()
+        viewModelScope.launch {
+            combine(_trackInfo, _audioOnly, pref(Prefs.LYRICS)) { track, music, on ->
+                if (music && on) track.copy(coverArt = null, genre = "") else null
+            }.distinctUntilChanged().collectLatest { track ->
+                _lyrics.value = emptyList()
+                if (track == null || track.title.isEmpty()) return@collectLatest
+                delay(LYRICS_SETTLE_MS)
+                _lyrics.value = Lyrics.find(track)
+            }
+        }
     }
 
     fun addLog(msg: String) {
@@ -458,6 +479,8 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     private companion object {
         // post-commit: show the target until within epsilon, give up after the timeout
         const val SCRUB_SETTLE_POLL_MS = 100L
+        // don't look up tracks that are being skipped past
+        const val LYRICS_SETTLE_MS = 400L
         const val SCRUB_SETTLE_EPSILON_MS = 2_000L
         const val SCRUB_SETTLE_TIMEOUT_MS = 3_000L
         // raise if the play/pause icon flickers back right after a local toggle

@@ -72,6 +72,7 @@ void android_callbacks_init(android_callback_ctx_t *ctx, JNIEnv *env, jobject ca
     ctx->on_audio_flush = (*env)->GetMethodID(env, cls, "onAudioFlush", "()V");
     ctx->on_audio_resume = (*env)->GetMethodID(env, cls, "onAudioResume", "()V");
     ctx->audio_flushed = 0;
+    ctx->audio_rtp = -1;
     (*env)->DeleteLocalRef(env, cls);
 }
 
@@ -115,6 +116,7 @@ static void _audio_process(void *cls, raop_ntp_t *ntp, audio_decode_struct *data
     }
     audio_engine_decode(ctx->audio_engine, data->data, data->data_len,
                         (int)data->ct, (int64_t)data->ntp_time_local);
+    __atomic_store_n(&ctx->audio_rtp, (int64_t)data->rtp_time, __ATOMIC_RELEASE);
 }
 
 static void _video_process(void *cls, raop_ntp_t *ntp, video_decode_struct *data) {
@@ -231,6 +233,7 @@ static void _audio_flush(void *cls) {
     android_callback_ctx_t *ctx = (android_callback_ctx_t *)cls;
     LOGI("audio_flush");
     __atomic_store_n(&ctx->audio_flushed, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&ctx->audio_rtp, -1, __ATOMIC_RELEASE);
     JNIEnv *env = _get_env(ctx);
     if (env) (*env)->CallVoidMethod(env, ctx->callback_obj, ctx->on_audio_flush);
 }

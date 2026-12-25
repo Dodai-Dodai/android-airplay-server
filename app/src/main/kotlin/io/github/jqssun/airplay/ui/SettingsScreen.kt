@@ -46,6 +46,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val idlePreview by viewModel.pref(Prefs.IDLE_PREVIEW).collectAsState()
     val autoFullscreen by viewModel.pref(Prefs.AUTO_FULLSCREEN).collectAsState()
     val keepScreenOn by viewModel.pref(Prefs.KEEP_SCREEN_ON).collectAsState()
+    val lyrics by viewModel.pref(Prefs.LYRICS).collectAsState()
     val advertiseVideo by viewModel.pref(Prefs.ADVERTISE_VIDEO).collectAsState()
     val advertiseMirroring by viewModel.pref(Prefs.ADVERTISE_MIRRORING).collectAsState()
     val advertiseAudio by viewModel.pref(Prefs.ADVERTISE_AUDIO).collectAsState()
@@ -262,6 +263,13 @@ fun SettingsScreen(viewModel: MainViewModel) {
                 description = stringResource(R.string.setting_keep_screen_on_desc),
                 checked = keepScreenOn,
                 onCheckedChange = { viewModel.set(Prefs.KEEP_SCREEN_ON, it) }
+            )
+
+            SettingSwitch(
+                title = stringResource(R.string.setting_lyrics),
+                description = stringResource(R.string.setting_lyrics_desc),
+                checked = lyrics,
+                onCheckedChange = { viewModel.set(Prefs.LYRICS, it) }
             )
 
             SettingSwitch(

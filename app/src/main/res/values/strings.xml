@@ -104,6 +104,8 @@
     <string name="setting_allow_new_conn_desc">Drop current sender when a new one connects</string>
 
     <!-- Settings: Display -->
+    <string name="setting_lyrics">Lyrics</string>
+    <string name="setting_lyrics_desc">Show synced lyrics for music. Title, artist, album and length are sent to lrclib.net</string>
     <string name="setting_idle_preview">Idle screen preview</string>
     <string name="setting_idle_preview_desc">Show video surface while waiting for a connection</string>
     <string name="setting_auto_fullscreen">Enter fullscreen automatically</string>

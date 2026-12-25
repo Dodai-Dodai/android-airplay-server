@@ -408,6 +408,14 @@ Java_io_github_jqssun_airplay_bridge_NativeBridge_nativeServerAudioFormat(
 }
 
 extern "C"
+JNIEXPORT jlong JNICALL
+Java_io_github_jqssun_airplay_bridge_NativeBridge_nativeGetAudioRtp(
+        JNIEnv *env, jobject thiz, jlong handle) {
+    server_ctx_t *ctx = (server_ctx_t *)(intptr_t)handle;
+    return ctx ? (jlong)__atomic_load_n(&ctx->cb_ctx.audio_rtp, __ATOMIC_ACQUIRE) : -1;
+}
+
+extern "C"
 JNIEXPORT jboolean JNICALL
 Java_io_github_jqssun_airplay_bridge_NativeBridge_nativeServerAudioDebug(
         JNIEnv *env, jobject thiz, jlong handle, jobject buf) {

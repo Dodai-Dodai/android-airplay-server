@@ -1,5 +1,17 @@
 package io.github.jqssun.airplay.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.TransformOrigin
+import io.github.jqssun.airplay.audio.LyricLine
+import io.github.jqssun.airplay.audio.TrackInfo
 import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
@@ -1207,6 +1219,141 @@ private fun NowPlayingCoverArt(
     }
 }
 
+@Composable
+private fun NowPlayingCover(coverArt: Bitmap?, playing: Boolean, modifier: Modifier = Modifier) {
+    // Apple Music-style pause: the cover shrinks back
+    val scale by animateFloatAsState(if (playing) 1f else 0.84f, tween(450), label = "coverScale")
+    CoverArtShadow(
+        accent = Color.White,
+        modifier = modifier
+            .aspectRatio(1f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+    ) {
+        AnimatedContent(targetState = coverArt, transitionSpec = { overlayFade(600) }, label = "cover") { art ->
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (art != null) {
+                    Image(
+                        bitmap = art.asImageBitmap(),
+                        contentDescription = stringResource(R.string.cd_cover_art),
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                } else {
+                    Icon(
+                        Icons.Default.MusicNote,
+                        contentDescription = null,
+                        modifier = Modifier.size(96.dp),
+                        tint = Color.White.copy(alpha = 0.35f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Left column next to the lyrics: cover with the track info below it. */
+@Composable
+private fun CompactNowPlaying(
+    viewModel: MainViewModel,
+    track: TrackInfo,
+    coverArt: Bitmap?,
+    playing: Boolean,
+    showTimes: Boolean
+) {
+    Column(
+        modifier = Modifier.fillMaxHeight().padding(start = 64.dp).width(296.dp),
+        verticalArrangement = Arrangement.Center
+    ) {
+        NowPlayingCover(coverArt, playing, Modifier.size(268.dp))
+        // lines up with the artwork, which is inset inside its glow
+        Column(Modifier.width(268.dp).padding(horizontal = 19.dp)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = track.artist,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.7f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(10.dp))
+            AmbientProgress(viewModel, Color.White, showTimes, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+/** Synced lyrics: the current line is bright and glides to a fixed spot, the rest stay dim. */
+@Composable
+private fun LyricsPanel(lines: List<LyricLine>, positionMs: () -> Long, modifier: Modifier = Modifier) {
+    val currentPosition by rememberUpdatedState(positionMs)
+    var current by remember(lines) { mutableIntStateOf(-1) }
+    LaunchedEffect(lines) {
+        while (true) {
+            // slightly early, so the line has lit up by the time it is sung
+            val now = currentPosition() + LYRICS_LEAD_MS
+            current = lines.indexOfLast { it.timeMs <= now }
+            delay(50)
+        }
+    }
+    BoxWithConstraints(
+        modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent, 0.22f to Color.Black,
+                        0.72f to Color.Black, 1f to Color.Transparent
+                    ),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+    ) {
+        val list = remember(lines) { LazyListState() }
+        LaunchedEffect(lines, current) {
+            val target = current.coerceAtLeast(0)
+            val item = list.layoutInfo.visibleItemsInfo.find { it.index == target }
+            // offsets are relative to the end of the top padding, which is the resting spot
+            if (item != null) list.animateScrollBy(item.offset.toFloat(), tween(650, easing = FastOutSlowInEasing))
+            else list.scrollToItem(target)
+        }
+        LazyColumn(
+            state = list,
+            userScrollEnabled = false,
+            contentPadding = PaddingValues(top = maxHeight * 0.34f, bottom = maxHeight),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            itemsIndexed(lines) { i, line ->
+                val active = i == current
+                val alpha by animateFloatAsState(if (active) 1f else 0.34f, tween(400), label = "lineAlpha")
+                val scale by animateFloatAsState(if (active) 1f else 0.94f, tween(400), label = "lineScale")
+                Text(
+                    text = line.text.ifEmpty { "\u266A" },
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            this.alpha = alpha
+                            scaleX = scale
+                            scaleY = scale
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        }
+                )
+            }
+        }
+    }
+}
+
 /**
  * Apple Music (tvOS)-style now playing: full-screen artwork, chrome hidden until Select/OK.
  * Back leaves this view and returns to the main tabs without stopping playback.
@@ -1230,6 +1377,11 @@ private fun FullscreenNowPlaying(
     val chrome = Color.White
     val dim by animateFloatAsState(remember(coverArt) { backdropDim(coverArt) }, tween(800), label = "dim")
     val artistColor = chrome.copy(alpha = 0.78f)
+    val lyrics by viewModel.lyrics.collectAsState()
+    val hasLyrics = lyrics.isNotEmpty()
+    // keep the lines on screen while they fade out
+    var shownLyrics by remember { mutableStateOf(lyrics) }
+    if (hasLyrics) shownLyrics = lyrics
 
     fun revealControls() {
         controlsVisible = true
@@ -1348,7 +1500,7 @@ private fun FullscreenNowPlaying(
 
         // Always-on thin progress and clock while the chrome is hidden
         androidx.compose.animation.AnimatedVisibility(
-            visible = !controlsVisible,
+            visible = !controlsVisible && !hasLyrics,
             enter = androidx.compose.animation.fadeIn(),
             exit = androidx.compose.animation.fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -1361,6 +1513,17 @@ private fun FullscreenNowPlaying(
             }
         }
 
+        // full height, but clear of the transport buttons while they are up
+        val lyricsBottom by animateDpAsState(if (controlsVisible) 104.dp else 0.dp, tween(350), label = "lyricsBottom")
+        androidx.compose.animation.AnimatedVisibility(
+            visible = hasLyrics,
+            enter = androidx.compose.animation.fadeIn(tween(600)),
+            exit = androidx.compose.animation.fadeOut(tween(300)),
+            modifier = Modifier.fillMaxSize().padding(start = 408.dp, end = 56.dp, bottom = lyricsBottom)
+        ) {
+            LyricsPanel(shownLyrics, viewModel::currentAudioPositionMs, Modifier.fillMaxSize())
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1370,50 +1533,24 @@ private fun FullscreenNowPlaying(
             Spacer(Modifier.fillMaxWidth().height(72.dp))
 
             // Cover left, title/artist right — fixed middle band
-            Row(
+            AnimatedContent(
+                targetState = hasLyrics,
+                transitionSpec = {
+                    androidx.compose.animation.fadeIn(tween(600)) togetherWith
+                        androidx.compose.animation.fadeOut(tween(300))
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                label = "layout"
+            ) { withLyrics -> if (withLyrics) {
+                CompactNowPlaying(viewModel, track, coverArt, audioPlaying, controlsVisible)
+            } else Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .padding(horizontal = 72.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(32.dp)
             ) {
-                // Apple Music-style pause: the cover shrinks back
-                val coverScale by animateFloatAsState(
-                    targetValue = if (audioPlaying) 1f else 0.84f,
-                    animationSpec = tween(450),
-                    label = "coverScale"
-                )
-                CoverArtShadow(
-                    accent = chrome,
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(1f)
-                        .graphicsLayer {
-                            scaleX = coverScale
-                            scaleY = coverScale
-                        }
-                ) {
-                    AnimatedContent(targetState = coverArt, transitionSpec = { overlayFade(600) }, label = "cover") { art ->
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            if (art != null) {
-                                Image(
-                                    bitmap = art.asImageBitmap(),
-                                    contentDescription = stringResource(R.string.cd_cover_art),
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Default.MusicNote,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(96.dp),
-                                    tint = Color.White.copy(alpha = 0.35f)
-                                )
-                            }
-                        }
-                    }
-                }
+                NowPlayingCover(coverArt, audioPlaying, Modifier.fillMaxHeight())
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -1457,7 +1594,7 @@ private fun FullscreenNowPlaying(
                         modifier = Modifier.fillMaxWidth(0.85f)
                     )
                 }
-            }
+            } }
 
             // Fixed slot so transport fades in below without shifting cover/text
             Box(
@@ -1605,6 +1742,7 @@ private const val CLIENT_VOLUME_STEP = 1f / 16
 
 private const val VIDEO_OVERLAY_HIDE_MS = 4000L
 private const val MUSIC_CONTROLS_HIDE_MS = 5000L
+private const val LYRICS_LEAD_MS = 250L
 
 @Composable
 private fun DebugOverlay(info: DebugInfo, modifier: Modifier = Modifier) {

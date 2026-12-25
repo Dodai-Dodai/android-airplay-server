@@ -65,7 +65,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -103,7 +102,6 @@ import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.ui.compose.material3.MiniController
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.math.pow
 import kotlinx.coroutines.delay
 
 private enum class Tab(val labelRes: Int, val icon: ImageVector) {
@@ -905,78 +903,6 @@ private fun FullscreenVideo(
     }
 }
 
-// Soft edge-to-edge scrim (accent) behind chrome that matches the title color.
-@Composable
-private fun MinimalAudioProgress(
-    viewModel: MainViewModel,
-    accent: Color,
-    chrome: Color
-) {
-    val positionMs by viewModel.audioPositionMs.collectAsState()
-    val durationMs by viewModel.audioDurationMs.collectAsState()
-    val fraction = if (durationMs > 0L) {
-        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-    val timeStyle = MaterialTheme.typography.labelSmall
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Gradient follows the independently detected top-zone contrast.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0f to accent.copy(alpha = 0.55f),
-                            0.45f to accent.copy(alpha = 0.28f),
-                            1f to Color.Transparent
-                        )
-                    )
-                )
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .padding(horizontal = 48.dp, vertical = 8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(chrome.copy(alpha = 0.25f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(fraction)
-                        .background(chrome.copy(alpha = 0.95f))
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = formatAudioTime(positionMs),
-                    style = timeStyle,
-                    color = chrome.copy(alpha = 0.78f)
-                )
-                Text(
-                    text = formatAudioTime(durationMs),
-                    style = timeStyle,
-                    color = chrome.copy(alpha = 0.78f)
-                )
-            }
-        }
-    }
-}
-
 @Composable
 private fun AmbientProgress(
     viewModel: MainViewModel,
@@ -1132,72 +1058,6 @@ private fun formatAudioTime(ms: Long): String {
     return "%d:%02d".format(m, s)
 }
 
-/** Foreground and its opposite-color ambient scrim for one screen region. */
-private data class ZoneContrast(val chrome: Color, val scrim: Color)
-
-private data class NowPlayingContrast(
-    val top: ZoneContrast,
-    val middle: ZoneContrast,
-    val bottom: ZoneContrast,
-)
-
-/**
- * Samples a rectangle expressed in viewport coordinates from the exact source
- * crop produced by ContentScale.Crop.
- */
-private fun viewportRegionLuminances(
-    bitmap: Bitmap,
-    viewportAspect: Float,
-    x0: Float,
-    y0: Float,
-    x1: Float,
-    y1: Float,
-    columns: Int = 24,
-    rows: Int = 16,
-): FloatArray {
-    val width = bitmap.width.coerceAtLeast(1)
-    val height = bitmap.height.coerceAtLeast(1)
-    val sourceAspect = width.toFloat() / height.toFloat()
-    val safeViewportAspect = viewportAspect.coerceAtLeast(0.1f)
-
-    var cropX = 0f
-    var cropY = 0f
-    var visibleWidth = 1f
-    var visibleHeight = 1f
-    if (sourceAspect > safeViewportAspect) {
-        visibleWidth = safeViewportAspect / sourceAspect
-        cropX = (1f - visibleWidth) / 2f
-    } else {
-        visibleHeight = sourceAspect / safeViewportAspect
-        cropY = (1f - visibleHeight) / 2f
-    }
-
-    fun linearChannel(channel: Int): Double {
-        val srgb = channel / 255.0
-        return if (srgb <= 0.04045) {
-            srgb / 12.92
-        } else {
-            ((srgb + 0.055) / 1.055).pow(2.4)
-        }
-    }
-
-    return FloatArray(columns * rows) { index ->
-        val column = index % columns
-        val row = index / columns
-        val viewportX = x0 + (x1 - x0) * ((column + 0.5f) / columns)
-        val viewportY = y0 + (y1 - y0) * ((row + 0.5f) / rows)
-        val sourceX = cropX + viewportX.coerceIn(0f, 1f) * visibleWidth
-        val sourceY = cropY + viewportY.coerceIn(0f, 1f) * visibleHeight
-        val pixelX = (sourceX * (width - 1)).toInt().coerceIn(0, width - 1)
-        val pixelY = (sourceY * (height - 1)).toInt().coerceIn(0, height - 1)
-        val pixel = bitmap.getPixel(pixelX, pixelY)
-        val red = linearChannel((pixel shr 16) and 0xff)
-        val green = linearChannel((pixel shr 8) and 0xff)
-        val blue = linearChannel(pixel and 0xff)
-        (0.2126 * red + 0.7152 * green + 0.0722 * blue).toFloat()
-    }
-}
-
 // downscale + repeated box blur ≈ heavy gaussian; bilinear upscaling keeps it smooth
 private fun ambientBackdrop(src: Bitmap): Bitmap {
     val w = 56
@@ -1236,48 +1096,14 @@ private fun boxBlur(px: IntArray, w: Int, h: Int, r: Int, horizontal: Boolean) {
     }
 }
 
-/**
- * Strongly prefers white and switches to black only when the zone is predominantly
- * bright. The median drives the choice while the 10th percentile still gives
- * sizeable bright patches limited influence.
- */
-private fun contrastFromSamples(luminances: FloatArray): ZoneContrast {
-    if (luminances.isEmpty()) return ZoneContrast(Color.White, Color.Black)
-
-    fun robustScore(ratios: FloatArray): Float {
-        ratios.sort()
-        val low = ratios[((ratios.lastIndex * 0.10f).toInt()).coerceIn(ratios.indices)]
-        val median = ratios[ratios.size / 2]
-        return low * 0.25f + median * 0.75f
-    }
-
-    val whiteRatios = FloatArray(luminances.size) { 1.05f / (luminances[it] + 0.05f) }
-    return if (robustScore(whiteRatios) < 2.25f) {
-        ZoneContrast(chrome = Color(0xFF101010), scrim = Color.White)
-    } else {
-        ZoneContrast(chrome = Color.White, scrim = Color.Black)
-    }
-}
-
-private fun nowPlayingContrastFromCover(
-    bitmap: Bitmap?,
-    viewportAspect: Float,
-    topEnd: Float,
-    bottomStart: Float,
-): NowPlayingContrast {
-    val fallback = ZoneContrast(chrome = Color.White, scrim = Color.Black)
-    if (bitmap == null) return NowPlayingContrast(fallback, fallback, fallback)
-
-    val top = contrastFromSamples(
-        viewportRegionLuminances(bitmap, viewportAspect, 0.02f, 0f, 0.98f, topEnd)
-    )
-    val middle = contrastFromSamples(
-        viewportRegionLuminances(bitmap, viewportAspect, 0.46f, 0.36f, 0.98f, 0.64f)
-    )
-    val bottom = contrastFromSamples(
-        viewportRegionLuminances(bitmap, viewportAspect, 0.02f, bottomStart, 0.98f, 1f)
-    )
-    return NowPlayingContrast(top = top, middle = middle, bottom = bottom)
+// bright artwork gets a darker backdrop so the white text stays readable
+private fun backdropDim(art: Bitmap?): Float {
+    if (art == null) return 0.3f
+    val n = 16
+    val px = IntArray(n * n)
+    Bitmap.createScaledBitmap(art, n, n, true).getPixels(px, 0, n, 0, 0, n, n)
+    val luma = px.sumOf { 0.2126 * (it shr 16 and 0xff) + 0.7152 * (it shr 8 and 0xff) + 0.0722 * (it and 0xff) } / (255.0 * px.size)
+    return (0.3 + 0.35 * luma).toFloat().coerceIn(0.3f, 0.6f)
 }
 
 @Composable
@@ -1399,28 +1225,11 @@ private fun FullscreenNowPlaying(
     val playPauseFocus = remember { FocusRequester() }
     var playPauseFocused by remember { mutableStateOf(false) }
 
-    val configuration = LocalConfiguration.current
-    val viewportAspect = configuration.screenWidthDp.toFloat() /
-        configuration.screenHeightDp.coerceAtLeast(1).toFloat()
-    val topEnd = (72f / configuration.screenHeightDp.coerceAtLeast(1)).coerceIn(0.04f, 0.16f)
-    val bottomStart = (1f - 104f / configuration.screenHeightDp.coerceAtLeast(1))
-        .coerceIn(0.80f, 0.94f)
     // the sender resends the same artwork on play/pause: keep one instance so nothing re-animates
     val coverArt = rememberStableBitmap(track.coverArt)
-    // Sampling is intentionally synchronous: it is small enough to finish within
-    // the composition frame, keeping artwork and chrome color updates atomic.
-    val contrast = remember(
-        coverArt,
-        viewportAspect,
-        topEnd,
-        bottomStart,
-    ) {
-        nowPlayingContrastFromCover(coverArt, viewportAspect, topEnd, bottomStart)
-    }
-    val top = contrast.top
-    val middle = contrast.middle
-    val bottom = contrast.bottom
-    val artistColor = middle.chrome.copy(alpha = 0.78f)
+    val chrome = Color.White
+    val dim by animateFloatAsState(remember(coverArt) { backdropDim(coverArt) }, tween(800), label = "dim")
+    val artistColor = chrome.copy(alpha = 0.78f)
 
     fun revealControls() {
         controlsVisible = true
@@ -1535,7 +1344,7 @@ private fun FullscreenNowPlaying(
                 Box(Modifier.fillMaxSize())
             }
         }
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dim)))
 
         // Always-on thin progress and clock while the chrome is hidden
         androidx.compose.animation.AnimatedVisibility(
@@ -1546,7 +1355,7 @@ private fun FullscreenNowPlaying(
         ) {
             Box(Modifier.fillMaxSize()) {
                 NowPlayingClock(
-                    color = top.chrome.copy(alpha = 0.7f),
+                    color = chrome.copy(alpha = 0.7f),
                     modifier = Modifier.align(Alignment.TopEnd).padding(top = 32.dp, end = 48.dp)
                 )
             }
@@ -1565,9 +1374,9 @@ private fun FullscreenNowPlaying(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 96.dp),
+                    .padding(horizontal = 72.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(56.dp)
+                horizontalArrangement = Arrangement.spacedBy(32.dp)
             ) {
                 // Apple Music-style pause: the cover shrinks back
                 val coverScale by animateFloatAsState(
@@ -1576,9 +1385,9 @@ private fun FullscreenNowPlaying(
                     label = "coverScale"
                 )
                 CoverArtShadow(
-                    accent = middle.chrome,
+                    accent = chrome,
                     modifier = Modifier
-                        .fillMaxHeight(0.6f)
+                        .fillMaxHeight()
                         .aspectRatio(1f)
                         .graphicsLayer {
                             scaleX = coverScale
@@ -1612,10 +1421,10 @@ private fun FullscreenNowPlaying(
                 ) {
                     Text(
                         text = track.title.ifEmpty { stringResource(R.string.unknown_track) },
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontWeight = FontWeight.SemiBold
+                        style = MaterialTheme.typography.headlineLarge.copy(
+                            fontWeight = FontWeight.Bold
                         ),
-                        color = middle.chrome,
+                        color = chrome,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1635,7 +1444,7 @@ private fun FullscreenNowPlaying(
                         Text(
                             text = details,
                             style = MaterialTheme.typography.titleMedium,
-                            color = middle.chrome.copy(alpha = 0.55f),
+                            color = chrome.copy(alpha = 0.55f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1643,7 +1452,7 @@ private fun FullscreenNowPlaying(
                     Spacer(Modifier.height(28.dp))
                     AmbientProgress(
                         viewModel = viewModel,
-                        color = middle.chrome,
+                        color = chrome,
                         showTimes = controlsVisible,
                         modifier = Modifier.fillMaxWidth(0.85f)
                     )
@@ -1671,13 +1480,13 @@ private fun FullscreenNowPlaying(
                                     Brush.verticalGradient(
                                         colorStops = arrayOf(
                                             0f to Color.Transparent,
-                                            0.4f to bottom.scrim.copy(alpha = 0.28f),
-                                            1f to bottom.scrim.copy(alpha = 0.55f)
+                                            0.4f to Color.Black.copy(alpha = 0.12f),
+                                            1f to Color.Black.copy(alpha = 0.35f)
                                         )
                                     )
                                 )
                         )
-                        CompositionLocalProvider(LocalContentColor provides bottom.chrome) {
+                        CompositionLocalProvider(LocalContentColor provides chrome) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1693,9 +1502,9 @@ private fun FullscreenNowPlaying(
                                     },
                                     modifier = Modifier
                                         .size(56.dp)
-                                        .dpadFocus(CircleShape, bottom.chrome)
+                                        .dpadFocus(CircleShape, chrome)
                                         .onFocusChanged { if (it.hasFocus) bumpIdle() },
-                                    color = bottom.chrome
+                                    color = chrome
                                 ) {
                                     Icon(
                                         Icons.Default.SkipPrevious,
@@ -1715,8 +1524,8 @@ private fun FullscreenNowPlaying(
                                             playPauseFocused = it.hasFocus
                                             if (it.hasFocus) bumpIdle()
                                         }
-                                        .dpadFocus(CircleShape, bottom.chrome),
-                                    color = bottom.chrome,
+                                        .dpadFocus(CircleShape, chrome),
+                                    color = chrome,
                                     pressEffect = false
                                 ) {
                                     Icon(
@@ -1732,9 +1541,9 @@ private fun FullscreenNowPlaying(
                                     },
                                     modifier = Modifier
                                         .size(56.dp)
-                                        .dpadFocus(CircleShape, bottom.chrome)
+                                        .dpadFocus(CircleShape, chrome)
                                         .onFocusChanged { if (it.hasFocus) bumpIdle() },
-                                    color = bottom.chrome
+                                    color = chrome
                                 ) {
                                     Icon(
                                         Icons.Default.SkipNext,

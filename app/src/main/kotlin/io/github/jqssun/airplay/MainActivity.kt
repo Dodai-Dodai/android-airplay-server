@@ -63,7 +63,9 @@ class MainActivity : ComponentActivity() {
     ) { if (it.isNotEmpty()) _syncLocalNetwork(requested = true) }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+        // video playback has its own key handling
+        val music = viewModel.audioOnly.value && !viewModel.videoPlaybackActive.value
+        if (music && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_NEXT,
                 KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD -> {
@@ -96,6 +98,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        _wakeForAutoLaunch(intent)
 
         val missing = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !_granted(Manifest.permission.POST_NOTIFICATIONS)) {
@@ -197,6 +200,19 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         _syncLocalNetwork()
         _refreshForeground()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        _wakeForAutoLaunch(intent)
+    }
+
+    // only launches made by the service for a new session wake the screen
+    private fun _wakeForAutoLaunch(intent: Intent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setTurnScreenOn(intent.getBooleanExtra(AirPlayService.EXTRA_AUTO_LAUNCH, false))
+        }
     }
 
     override fun onResume() {
